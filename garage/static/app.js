@@ -105,15 +105,23 @@ function pageVehicles(el) {
 function pageUpload(el) {
   let picked = [];
   el.innerHTML = `<h1>Upload &amp; Test</h1><p class="sub">Test the plate reader with photos. Several photos of one vehicle are read together.</p>
-    <div class="card"><div id="drop">Drop vehicle photos here, or click to choose<br><small>Photos in one batch are treated as one vehicle</small></div>
-    <input type="file" id="files" accept="image/*" multiple class="hide"><div id="thumbs"></div>
+    <div class="card"><div id="drop">Drop vehicle photos <b>or one video</b> here, or click to choose<br><small>Photos in one batch are treated as one vehicle. A video is scanned for the clearest plate frames.</small></div>
+    <input type="file" id="files" accept="image/*,video/*" multiple class="hide"><div id="thumbs"></div>
     <div class="row" style="margin-top:14px"><div><label>Direction</label><select id="dir"><option value="entry">Entry</option><option value="exit">Exit</option></select></div>
     <div><label>Time (blank = photo time, else now)</label><input type="datetime-local" id="ts"></div>
     <div><label>Vehicle type</label><select id="vt"><option value="">Not set</option><option>car</option><option>bike</option><option>bus</option><option>truck</option></select></div>
     <button class="pri" id="go" disabled>Process</button><button class="danger right" id="clr">Clear test data</button></div></div>
     <div id="out"></div><div class="card"><h2>Recent vehicles</h2><div id="recent"></div></div>`;
   const recent = async () => { const v = await api('/api/visits?limit=20'); $('#recent').innerHTML = vehiclesTable(v); wireRows($('#recent')); };
-  const setFiles = fl => { picked = [...fl].filter(f => f.type.startsWith('image/')); $('#go').disabled = !picked.length; $('#thumbs').innerHTML = ''; picked.forEach(f => { const i = new Image(); i.src = URL.createObjectURL(f); $('#thumbs').append(i); }); };
+  const isVideo = f => f.type.startsWith('video/') || /\.(mp4|avi|mov|mkv|webm|m4v|wmv|mpe?g)$/i.test(f.name);
+  const setFiles = fl => {
+    const all = [...fl], vid = all.find(isVideo);
+    picked = vid ? [vid] : all.filter(f => f.type.startsWith('image/'));     // one video, or any number of photos
+    $('#go').disabled = !picked.length; $('#go').textContent = vid ? 'Process video' : 'Process'; $('#thumbs').innerHTML = '';
+    picked.forEach(f => { if (isVideo(f)) { const v = document.createElement('video'); v.src = URL.createObjectURL(f); v.muted = true; v.controls = true; v.style.height = '120px'; v.style.borderRadius = '8px'; $('#thumbs').append(v); }
+      else { const i = new Image(); i.src = URL.createObjectURL(f); $('#thumbs').append(i); } });
+    if (all.length > 1 && vid) toast('Only one video is processed at a time');
+  };
   const drop = $('#drop'), fi = $('#files');
   drop.onclick = () => fi.click(); fi.onchange = () => setFiles(fi.files);
   ['dragover', 'dragenter'].forEach(e => drop.addEventListener(e, ev => { ev.preventDefault(); drop.classList.add('over'); }));
@@ -121,20 +129,47 @@ function pageUpload(el) {
   drop.addEventListener('drop', ev => setFiles(ev.dataTransfer.files));
   $('#clr').onclick = async () => { if (!confirm('Delete all records created from uploads?')) return; const j = await api('/api/test-data', {method: 'DELETE'}); toast('Deleted ' + j.deleted_visits + ' test records'); recent(); refreshBadge(); };
   $('#go').onclick = async () => {
-    const fd = new FormData(); picked.forEach(f => fd.append('files', f));
+    const video = isVideo(picked[0]), fd = new FormData();
+    if (video) fd.append('file', picked[0]); else picked.forEach(f => fd.append('files', f));
     fd.append('direction', $('#dir').value); fd.append('timestamp', $('#ts').value); fd.append('vehicle_type', $('#vt').value);
-    $('#go').disabled = true; $('#go').textContent = 'Reading…'; $('#out').innerHTML = '';
-    try { show(await api('/api/upload', {method: 'POST', body: fd})); recent(); refreshBadge(); }
-    catch (e) { $('#out').innerHTML = `<div class="card"><span class="tag bad">Error</span> ${esc(e.message)}</div>`; }
-    $('#go').textContent = 'Process'; $('#go').disabled = !picked.length;
+    $('#go').disabled = true; $('#go').textContent = video ? 'Uploading…' : 'Reading…'; $('#out').innerHTML = '';
+    try {
+      if (!video) show(await api('/api/upload', {method: 'POST', body: fd}));
+      else {
+        const {job_id} = await api('/api/upload-video', {method: 'POST', body: fd});
+        for (;;) {
+          const j = await api('/api/jobs/' + job_id);
+          if (j.status === 'error') throw new Error(j.error);
+          if (j.status === 'done') { show(j.result); break; }
+          const pct = j.total ? Math.min(99, Math.round(100 * j.done / j.total)) : 0;
+          $('#go').textContent = pct + '%';
+          $('#out').innerHTML = `<div class="card"><b>${esc(j.stage)}</b> <span class="mut">${j.done}/${j.total} frames</span>
+            <div style="height:8px;background:var(--soft);border-radius:6px;margin-top:10px;overflow:hidden"><div style="height:100%;width:${pct}%;background:var(--acc)"></div></div>
+            <p class="mut" style="margin-bottom:0">Long videos take a few minutes on CPU. You can leave this page open.</p></div>`;
+          await new Promise(r => setTimeout(r, 1000));
+        }
+      }
+      recent(); refreshBadge();
+    } catch (e) { $('#out').innerHTML = `<div class="card"><span class="tag bad">Error</span> ${esc(e.message)}</div>`; }
+    $('#go').textContent = picked.length && isVideo(picked[0]) ? 'Process video' : 'Process'; $('#go').disabled = !picked.length;
   };
   const notes = {duplicate_ignored: 'Same plate and direction was logged moments ago, so this was not logged again.', previous_visit_marked_stale: 'This vehicle was already inside. The earlier visit is now marked stale.', exit_without_entry: 'No matching entry was found, so this was saved as an exit-only record.'};
+  function timelineSvg(tl, picked) {
+    if (!tl || !tl.length) return '';
+    const W = 640, H = 70, max = Math.max(1, ...tl.map(x => x.score)), n = tl.length, bw = W / n, T = x => x.toFixed(1);
+    return `<label style="margin-top:14px">Plate visibility across the video (taller bar = clearer plate)</label><svg viewBox="0 0 ${W} ${H + 14}" style="width:100%;height:84px">` +
+      tl.map((x, i) => { const h = x.score / max * H, hit = picked && picked.includes(`${Math.floor(x.t / 60)}:${(x.t % 60).toFixed(1).padStart(4, '0')}`);
+        return `<rect x="${i * bw}" y="${H - h}" width="${Math.max(1, bw - 1)}" height="${Math.max(h, x.score ? 2 : 0)}" fill="${hit ? '#2F6F5E' : '#D8CBAE'}"><title>${T(x.t)} s</title></rect>`; }).join('') +
+      `<text x="0" y="${H + 12}" font-size="10" fill="#7A6F60">0 s</text><text x="${W}" y="${H + 12}" font-size="10" fill="#7A6F60" text-anchor="end">${T(tl[n - 1].t)} s</text></svg><div class="hint">Green bars are the frames that were read.</div>`;
+  }
   function show(j) {
+    if (j.message) { $('#out').innerHTML = `<div class="card"><span class="tag warn">No plate found</span> ${esc(j.message)}${timelineSvg(j.timeline)}</div>`; return; }
     const note = notes[j.record.note] || '';
     $('#out').innerHTML = `<div class="card"><div class="res"><div>
       <h2>${j.plate ? plateChip(j.plate, true) : '<span class="tag bad">Unreadable</span>'} <span class="tag ${j.needs_review ? 'warn' : 'ok'}">${j.needs_review ? 'needs review' : 'confident'}</span></h2>
       <p>${j.direction === 'entry' ? 'Entry' : 'Exit'} · ${fmt(j.timestamp)} · confidence ${j.confidence}</p>${note ? `<p class="tag warn">${note}</p>` : ''}
       ${j.plate_crop ? `<label>Plate crop</label><img src="${j.plate_crop}" style="max-height:90px;width:auto">` : ''}</div><div><img src="${j.snapshot}"></div></div>
+      ${j.timeline ? `<p class="mut" style="margin:10px 0 0">Scanned ${j.frames_scanned} frames of a ${j.duration} s video; read the best ${j.picked.length}.</p>${timelineSvg(j.timeline, j.picked)}` : ''}
       <details><summary>Debug: what the reader saw in each photo</summary>${j.images.map(i => `<div style="margin-top:14px"><b>${esc(i.file)}</b> <span class="tag ${i.vehicle === 'ok' ? 'ok' : i.vehicle === 'check' ? 'warn' : 'bad'}">${i.vehicle}</span>
       <div class="res" style="margin-top:8px"><div><img src="${i.debug_image}"></div><pre>${i.all_readings.map(r => `${r.valid ? '✓' : '✗'} ${String(r.plate).padEnd(12)} ${String(r.conf).padEnd(6)} ${esc(r.text)}`).join('\n') || 'nothing read'}</pre></div></div>`).join('')}</details></div>`;
   }

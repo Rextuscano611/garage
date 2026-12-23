@@ -8,7 +8,8 @@ from garage import camera_worker as cw
 
 
 @pytest.fixture
-def client(env, monkeypatch):
+def client(env, monkeypatch, tmp_path):
+    monkeypatch.setattr(A, "SNAP", tmp_path / "snaps")
     monkeypatch.setattr(cw, "start", lambda cam: None)   # never open real streams in API tests
     monkeypatch.setattr(cw, "stop", lambda cid: None)
     return TestClient(A.app)

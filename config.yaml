@@ -13,10 +13,15 @@ plate:
 
 log_level: INFO
 
-cameras:                         # motion-burst detection tuning (applies to all RTSP cameras)
+cameras:                         # live RTSP detection tuning (applies to all cameras)
   analysis_interval: 0.25        # seconds between analysed frames
   motion_ratio: 0.015            # fraction of the frame that must change to count as motion
   quiet_seconds: 2.5             # no motion for this long ends a burst
   max_burst_seconds: 20
-  sample_interval: 0.8           # seconds between frames kept for OCR during a burst
-  max_frames: 10                 # newest N frames of a burst are read
+  max_frames: 60                 # newest N frames of a burst are kept (as small JPEGs)
+  read_frames: 6                 # best N frames (clearest plate) get the full read
+
+video:                           # uploaded video files on the Upload & Test page
+  sample_fps: 5                  # frames scanned per second of video
+  max_seconds: 180               # only the first N seconds are scanned
+  read_frames: 8                 # best N frames get the full read

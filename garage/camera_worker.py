@@ -16,15 +16,14 @@ from datetime import datetime
 import cv2
 
 from . import runtime
-from .snapshots import save_image
-from .visits import record_event
-from .voting import vote
+from . import frame_select as fs
+from .readout import read_and_record
 
 log = logging.getLogger("garage.cam")
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 
 DEFAULTS = dict(analysis_interval=0.25, motion_ratio=0.015, quiet_seconds=2.5,
-                max_burst_seconds=20.0, sample_interval=0.8, max_frames=10)
+                max_burst_seconds=20.0, max_frames=60, read_frames=6)
 
 
 def mask_url(url: str) -> str:
@@ -163,7 +162,7 @@ class CameraWorker:
     def _watch(self, cap):
         t = self.tune
         fails, last_proc, last_motion = 0, 0.0, 0.0
-        burst, burst_start, last_sample = None, 0.0, 0.0
+        burst, burst_start = None, 0.0
         self._bg = None
         while not self._stop.is_set():
             if not cap.grab():                 # grab() drains the buffer cheaply
@@ -187,11 +186,11 @@ class CameraWorker:
             if ratio >= t["motion_ratio"]:
                 last_motion = now
                 if burst is None:
-                    burst, burst_start, last_sample = deque(maxlen=int(t["max_frames"])), now, 0.0
+                    burst, burst_start = deque(maxlen=int(t["max_frames"])), now
                     log.info("camera %s: motion started (%.1f%% of frame)", self.id, ratio * 100)
-                if now - last_sample >= t["sample_interval"]:
-                    burst.append((datetime.now(runtime.TZ), frame.copy()))
-                    last_sample = now
+                ok2, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 92])   # compact: ~0.3 MB/frame
+                if ok2:
+                    burst.append((datetime.now(runtime.TZ), buf))
             if burst is not None and (now - last_motion >= t["quiet_seconds"]
                                       or now - burst_start >= t["max_burst_seconds"]):
                 self._submit(list(burst))
@@ -222,45 +221,29 @@ class CameraWorker:
                 self.stats["last_result"] = "error (see logs)"
 
     def _handle(self, frames):
+        """frames: [(datetime, jpeg bytes)] collected during motion. Pick the best, read those."""
         t0 = time.time()
-        results, readings, best_i, best_c = [], [], 0, -1.0
-        for i, (ts, img) in enumerate(frames):
-            res = runtime.read_plate(img)
-            results.append(res)
-            log.debug("camera %s frame %d: %s %s %.2f top=%s", self.id, i, res.status, res.plate,
-                      res.confidence, [(c["plate"], c["score"]) for c in res.candidates[:3]])
-            if res.status != "not_found":
-                readings.append((res.plate, res.confidence))
-                if res.confidence > best_c:
-                    best_i, best_c = i, res.confidence
-        if not readings:
-            msg = f"motion, no plate found in {len(frames)} frame(s)"
+        imgs = [cv2.imdecode(buf, cv2.IMREAD_COLOR) for _, buf in frames]
+        scores = [fs.frame_score(runtime.locate_plate, im) for im in imgs]
+        idx = fs.top_k(scores, int(self.tune["read_frames"]), min_gap=1)
+        if not idx:
+            msg = f"motion, no plate visible in {len(frames)} frame(s)"
             log.info("camera %s: %s (%.1fs)", self.id, msg, time.time() - t0)
             self.stats["last_result"] = msg
             return
-
-        v = vote(readings, runtime.cfg["plate"]["min_confidence"])
-        ts, img = frames[best_i]
-        tag = v.plate or "UNREAD"
-        snap = save_image(img, ts, tag, f"_cam{self.id}")
-        crop = None
-        if results[best_i].crop is not None:
-            crop = save_image(results[best_i].crop, ts, tag, f"_cam{self.id}_plate")
-        conn = runtime.db()
-        try:
-            rec = record_event(conn, direction=self.cam["direction"], ts=ts, plate=v.plate,
-                               confidence=v.confidence, needs_review=v.needs_review,
-                               snapshot_path=snap, plate_crop_path=crop, source="camera",
-                               camera_id=str(self.id),
-                               cooldown_sec=runtime.cfg["plate"]["duplicate_cooldown_sec"])
-        finally:
-            conn.close()
+        log.info("camera %s: %d of %d frames show a plate, reading the best %d (scores %s)", self.id,
+                 sum(1 for s in scores if s > 0), len(frames), len(idx), [round(scores[i], 1) for i in idx])
+        res = read_and_record([(frames[i][0], imgs[i]) for i in idx], direction=self.cam["direction"],
+                              event_ts=None, vehicle_type=None, source="camera", camera_id=str(self.id),
+                              suffix=f"_cam{self.id}", record_unreadable=False, debug_images=False,
+                              where=f"camera {self.id}")
+        if not res.get("recorded"):
+            self.stats["last_result"] = f"plate seen but unreadable in {len(idx)} frame(s)"
+            return
+        label = f"{self.cam['direction']} {res['plate'] or 'UNREAD'}"
         self.stats["events"] += 1
-        self.stats["last_event"] = f"{self.cam['direction']} {v.plate or 'UNREAD'}"
-        self.stats["last_result"] = f"{self.cam['direction']} {v.plate or 'UNREAD'} ({rec['note']})"
-        log.info("camera %s: %s plate=%s conf=%.2f review=%s note=%s (%d frames, %.1fs)", self.id,
-                 self.cam["direction"], v.plate, v.confidence, v.needs_review, rec["note"],
-                 len(frames), time.time() - t0)
+        self.stats["last_event"] = label
+        self.stats["last_result"] = f"{label} ({res['record']['note']})"
 
 
 # ---------------- manager ----------------

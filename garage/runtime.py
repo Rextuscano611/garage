@@ -61,3 +61,10 @@ def read_plate(img):
     rd = get_reader()
     with READ_LOCK:
         return rd.read(img)
+
+
+def locate_plate(img):
+    """Cheap plate localisation (detector only). Returns a Box or None."""
+    rd = get_reader()
+    with READ_LOCK:
+        return rd.locate(img)

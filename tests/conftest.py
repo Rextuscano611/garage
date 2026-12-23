@@ -2,13 +2,19 @@ import numpy as np
 import pytest
 
 from garage import runtime
-from garage.anpr.engine import PlateResult
+from garage.anpr.engine import Box, PlateResult
 
 
 class FakeReader:
     """Stands in for the real plate models (those only run where they are installed)."""
     def __init__(self, plate="MH18AA8909", status="ok", conf=0.9):
         self.plate, self.status, self.conf = plate, status, conf
+
+    def locate(self, img):
+        if self.status == "not_found":
+            return None
+        h, w = img.shape[:2]
+        return Box(0, 0, w, h, 0.9, "yolo-full")
 
     def read(self, img):
         if self.status == "not_found":

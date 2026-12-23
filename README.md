@@ -67,7 +67,7 @@ takes a few seconds per photo on CPU.
 |---|---|
 | **Dashboard** | Vehicles inside now, entries and exits today, average time in service, hourly chart, recent activity, camera status |
 | **Vehicles** | Full log. Search by plate, filter by date and status, export CSV, click a row for snapshots and to correct a plate |
-| **Upload & Test** | Try the reader on photos. Several photos of one vehicle are read together. Choose Entry or Exit and an optional time to test visit matching |
+| **Upload & Test** | Try the reader on **photos or a video**. Several photos of one vehicle are read together. A video is scanned for its clearest plate frames. Choose Entry or Exit and an optional time to test visit matching |
 | **Review Queue** | Unreadable or low-confidence plates. Type the correct plate and save |
 | **Cameras** | Add and manage RTSP streams |
 
@@ -91,15 +91,27 @@ Typical RTSP addresses (check your camera or NVR manual):
 If the password contains special characters such as `@` or `#`, URL-encode them (`@` becomes `%40`).
 Passwords are hidden in the UI, but they are stored in the local database, so keep `data/` private.
 
-### How live detection works
+### How video and live detection work
 
-Each camera watches for motion. While something moves, it keeps a few frames. When the
-movement stops, it reads the plate from those frames, votes for the most consistent answer, and
-records one entry or exit with a snapshot. Notes:
+Video is harder than photos: frames are blurred by motion, the vehicle is often far away, and the
+plate is only large and sharp for a moment. So the system does **not** read every frame:
+
+1. **Scan (cheap):** find the plate box in every sampled frame and score it by size, detector
+   confidence and sharpness.
+2. **Read (full):** run the complete plate reader on only the best few frames.
+3. **Vote:** combine those readings into one plate.
+
+For an uploaded video this runs in the background with a progress bar, and the result shows which
+frames were chosen. For a live camera, each camera watches for motion, keeps the frames while
+something moves, and runs the same scan, read and vote when the movement stops, then records one
+entry or exit with a snapshot. Notes:
 
 - Only vehicles with a readable plate are logged. Motion with no plate found only appears in the log file.
 - Each camera has one fixed direction (Entry or Exit).
 - Aim the camera so plates are large and sharp in the frame. Camera placement affects accuracy more than any setting.
+- Use the camera's **main stream** (full resolution), not the low-resolution sub-stream. A plate needs roughly 100 pixels of width to read reliably.
+- Set the camera's shutter fast (about 1/500 s or quicker) and turn off heavy compression or "smart" codecs if you can. Motion blur cannot be fixed in software.
+- At night use IR or a good light on the gate. Reflective plates glare under direct headlights.
 
 ## Configuration
 
@@ -112,7 +124,8 @@ Edit `config.yaml` and restart.
 | `anpr.roi` | Part of the frame to search, as fractions `[x1, y1, x2, y2]`. Narrow it to the gate lane to avoid false reads |
 | `plate.min_confidence` | Reads below this go to the Review Queue |
 | `plate.duplicate_cooldown_sec` | The same plate and direction is not logged twice within this time |
-| `cameras.*` | Motion sensitivity and timing for live detection |
+| `cameras.*` | Motion sensitivity, timing and how many frames are read for live detection |
+| `video.*` | Frames scanned per second, maximum seconds, and frames read for uploaded videos |
 
 ## Data, logs and privacy
 

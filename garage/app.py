@@ -3,6 +3,8 @@ import asyncio
 import csv
 import io
 import logging
+import shutil
+import uuid
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -18,13 +20,10 @@ from PIL import Image
 from pydantic import BaseModel
 
 from . import camera_worker as cams
-from . import runtime
-from .anpr.plate_format import normalize
+from . import runtime, video_job
 from .plate_rules import clean_plate
 from .runtime import TZ, cfg, db
-from .snapshots import annotate, save_image
-from .visits import record_event
-from .voting import vote
+from .readout import read_and_record
 
 log = logging.getLogger("garage.app")
 STATIC = Path(__file__).parent / "static"
@@ -122,7 +121,6 @@ def upload(direction: str = Form(...), timestamp: str = Form(""),
     """All files in one request are treated as ONE vehicle (different angles/frames)."""
     if direction not in ("entry", "exit"):
         raise HTTPException(400, "direction must be entry or exit")
-    t0 = time.time()
     images, exif_ts = [], None
     for f in files:
         data = f.file.read()
@@ -132,50 +130,47 @@ def upload(direction: str = Form(...), timestamp: str = Form(""),
             raise HTTPException(400, f"{f.filename} is not a readable image")
         exif_ts = exif_ts or _exif_time(data)
         images.append((f.filename, img))
-
     ts = datetime.fromisoformat(timestamp).replace(tzinfo=TZ) if timestamp else (exif_ts or datetime.now(TZ))
+    return read_and_record([(ts, img) for _, img in images], direction=direction, event_ts=ts,
+                           vehicle_type=vehicle_type, source="upload", labels=[n for n, _ in images],
+                           where=f"upload({len(images)} photo(s))")
 
-    results, readings, best_idx, best_conf = [], [], 0, -1.0
-    for i, (name, img) in enumerate(images):
-        res = runtime.read_plate(img)
-        results.append(res)
-        log.info("upload %s: status=%s plate=%s conf=%s top=%s", name, res.status, res.plate or "-",
-                 res.confidence, [(c["plate"], c["mode"], c["score"]) for c in res.candidates[:3]])
-        if res.status != "not_found":
-            readings.append((res.plate, res.confidence))
-            if res.confidence > best_conf:
-                best_idx, best_conf = i, res.confidence
 
-    v = vote(readings, cfg["plate"]["min_confidence"])
-    tag = v.plate or "UNREAD"
-    snap = save_image(images[best_idx][1], ts, tag)
-    crop_rel = save_image(results[best_idx].crop, ts, tag, "_plate") if results[best_idx].crop is not None else None
+VIDEO_EXT = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v", ".wmv", ".mpg", ".mpeg"}
+MAX_VIDEO_MB = 500
 
-    per_image = []
-    for n, ((name, img), res) in enumerate(zip(images, results)):
-        dbg = save_image(annotate(img, res), ts, tag, f"_debug{n}")
-        per_image.append({
-            "file": name, "debug_image": f"/snapshots/{dbg}", "vehicle": res.status,
-            "best": {"plate": res.plate, "conf": res.confidence, "status": res.status},
-            "all_readings": [{"text": f"{c['raw']} [{c['mode']}]", "plate": c["plate"],
-                              "conf": c["score"], "valid": bool(normalize(c["plate"]))}
-                             for c in res.candidates][:12],
-        })
 
-    conn = db()
-    try:
-        rec = record_event(conn, direction=direction, ts=ts, plate=v.plate, confidence=v.confidence,
-                           needs_review=v.needs_review, vehicle_type=vehicle_type or None,
-                           snapshot_path=snap, plate_crop_path=crop_rel, source="upload",
-                           cooldown_sec=cfg["plate"]["duplicate_cooldown_sec"])
-    finally:
-        conn.close()
-    log.info("upload done: %d file(s) %s plate=%s conf=%s review=%s note=%s (%.1fs)", len(images),
-             direction, v.plate, v.confidence, v.needs_review, rec["note"], time.time() - t0)
-    return {"plate": v.plate, "confidence": v.confidence, "needs_review": v.needs_review,
-            "direction": direction, "timestamp": ts.isoformat(), "vehicle_type": vehicle_type or None,
-            "snapshot": f"/snapshots/{snap}", "plate_crop": f"/snapshots/{crop_rel}" if crop_rel else None,
-            "record": rec, "images": per_image}
+@app.post("/api/upload-video")
+def upload_video(direction: str = Form(...), timestamp: str = Form(""), vehicle_type: str = Form(""),
+                 file: UploadFile = File(...)):
+    """Start a background job for one video (one vehicle). Poll /api/jobs/{id}."""
+    if direction not in ("entry", "exit"):
+        raise HTTPException(400, "direction must be entry or exit")
+    ext = Path(file.filename or "").suffix.lower()
+    if ext not in VIDEO_EXT:
+        raise HTTPException(400, f"Unsupported video type '{ext}'. Use MP4, AVI, MOV or MKV.")
+    up = Path(cfg["upload_dir"])
+    up.mkdir(parents=True, exist_ok=True)
+    path = up / f"{uuid.uuid4().hex}{ext}"
+    size = 0
+    with open(path, "wb") as out:
+        while chunk := file.file.read(1 << 20):
+            size += len(chunk)
+            if size > MAX_VIDEO_MB << 20:
+                out.close(); path.unlink(missing_ok=True)
+                raise HTTPException(413, f"Video is larger than {MAX_VIDEO_MB} MB")
+            out.write(chunk)
+    ts = datetime.fromisoformat(timestamp).replace(tzinfo=TZ) if timestamp else datetime.now(TZ)
+    log.info("video upload: %s (%.1f MB) %s", file.filename, size / 1e6, direction)
+    return {"job_id": video_job.start_job(str(path), file.filename, direction, ts, vehicle_type or None)}
+
+
+@app.get("/api/jobs/{job_id}")
+def job_status(job_id: str):
+    j = video_job.JOBS.get(job_id)
+    if not j:
+        raise HTTPException(404, "unknown job")
+    return j
 
 
 # ----------------------------------------------------------------- vehicles
@@ -430,10 +425,13 @@ def test_camera(body: CamTest):
         log.warning("camera test failed for %s: %s", cams.mask_url(url), err)
         return {"ok": False, "error": err}
     tmp = SNAP / "_tmp"
-    tmp.mkdir(exist_ok=True)
+    tmp.mkdir(parents=True, exist_ok=True)
     for old in tmp.glob("test_*.jpg"):
-        if time.time() - old.stat().st_mtime > 3600:
-            old.unlink(missing_ok=True)
+        try:
+            if time.time() - old.stat().st_mtime > 3600:
+                old.unlink(missing_ok=True)
+        except OSError:
+            pass     # cleanup is best-effort
     name = f"test_{int(time.time() * 1000)}.jpg"
     cv2.imwrite(str(tmp / name), frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
     h, w = frame.shape[:2]

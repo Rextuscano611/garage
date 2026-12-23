@@ -163,6 +163,11 @@ class PlateReader:
 
     # ---------- public API ----------
 
+    def locate(self, img: np.ndarray) -> Box | None:
+        """Cheap pass used to choose good video frames: best plate box from the detector only."""
+        boxes = self._detect(img, source="yolo-full")
+        return max(boxes, key=lambda b: b.score) if boxes else None
+
     def read(self, img: np.ndarray, paddle_top_k: int = 4) -> PlateResult:
         boxes = self._candidates(img)
         prepared = [self._crops(img, b) for b in boxes]

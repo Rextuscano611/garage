@@ -1,0 +1,6 @@
+# OPTIONAL second OCR engine (PaddleOCR). Slower, often a bit more accurate on hard plates.
+# Install after the main requirements work:   pip install -r requirements-paddle.txt
+# Then set  anpr: use_paddle: true  in config.yaml
+# Not every Python version / OS has wheels for these pins; if install fails, skip it.
+paddlepaddle==3.3.1
+paddleocr==3.7.0

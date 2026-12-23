@@ -1,0 +1,32 @@
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Runtime data: contains number plates, vehicle photos and camera details. NEVER commit.
+data/
+logs/
+*.db
+*.db-wal
+*.db-shm
+
+# Your own test photos and labels (real plates = personal data)
+test_images/*
+!test_images/.gitkeep
+ground_truth.csv
+
+# Model weights are downloaded automatically at first run
+*.pt
+*.onnx
+models/
+
+# Scratch, secrets, editor files
+_to_delete/
+.env
+*.zip
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,19 @@
+# Garage Plate Logger. Tested with Python 3.11 and 3.12. CPU only, no GPU needed.
+#
+# --- plate recognition (ONNX Runtime, no PyTorch) ---
+fast-alpr[onnx]==0.4.0
+# Use ONLY opencv-contrib-python. Having opencv-python installed as well breaks things.
+opencv-contrib-python==4.10.0.84
+numpy
+
+# --- web service ---
+fastapi
+uvicorn[standard]
+python-multipart
+pyyaml
+pillow
+tzdata
+
+# --- tests ---
+pytest
+httpx

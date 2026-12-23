@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Garage Plate Logger</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand"><span class="logo">G</span><div><b>Garage</b><small>Plate Logger</small></div></div>
+    <nav id="nav">
+      <a href="#/dashboard" data-p="dashboard"><i>◔</i> Dashboard</a>
+      <a href="#/vehicles" data-p="vehicles"><i>☰</i> Vehicles</a>
+      <a href="#/upload" data-p="upload"><i>⇪</i> Upload &amp; Test</a>
+      <a href="#/review" data-p="review"><i>⚑</i> Review Queue <span id="rvBadge" class="badge hide">0</span></a>
+      <a href="#/cameras" data-p="cameras"><i>◉</i> Cameras</a>
+    </nav>
+    <div class="side-foot"><div id="engine" class="mut"></div></div>
+  </aside>
+  <main id="page"></main>
+</div>
+
+<div id="drawerBg" class="drawer-bg hide"></div>
+<aside id="drawer" class="drawer hide"></aside>
+<div id="toast" class="toast hide"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+database: data/garage.db
+snapshot_dir: data/snapshots
+upload_dir: data/uploads
+timezone: Asia/Kolkata
+
+anpr:
+  use_paddle: false              # true after installing requirements-paddle.txt
+  roi: [0.0, 0.0, 1.0, 1.0]      # x1,y1,x2,y2 fractions of the frame; narrow to the gate lane later
+
+plate:
+  min_confidence: 0.75           # below this -> needs_review (engine "ok" threshold)
+  duplicate_cooldown_sec: 300    # ignore same plate+direction within this window
+
+log_level: INFO
+
+cameras:                         # motion-burst detection tuning (applies to all RTSP cameras)
+  analysis_interval: 0.25        # seconds between analysed frames
+  motion_ratio: 0.015            # fraction of the frame that must change to count as motion
+  quiet_seconds: 2.5             # no motion for this long ends a burst
+  max_burst_seconds: 20
+  sample_interval: 0.8           # seconds between frames kept for OCR during a burst
+  max_frames: 10                 # newest N frames of a burst are read

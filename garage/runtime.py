@@ -68,3 +68,10 @@ def locate_plate(img):
     rd = get_reader()
     with READ_LOCK:
         return rd.locate(img)
+
+
+def locate_plates(img):
+    """All plate boxes in a frame (detector only). Returns a list of Box."""
+    rd = get_reader()
+    with READ_LOCK:
+        return rd.locate_all(img)

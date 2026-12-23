@@ -1,20 +1,18 @@
-"""Process an uploaded video in the background: scan frames cheaply, read the best ones, record."""
+"""Process an uploaded video in the background: find every plate, track each vehicle, read, record."""
 import logging
 import os
 import threading
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import cv2
 
-from . import frame_select as fs
-from . import runtime
-from .readout import read_and_record
+from . import multi, runtime
 
 log = logging.getLogger("garage.video")
 JOBS: dict[str, dict] = {}
-DEFAULTS = dict(sample_fps=5, max_seconds=180, read_frames=8)
+DEFAULTS = dict(sample_fps=5, max_seconds=180)
 
 
 def start_job(path: str, name: str, direction: str, ts: datetime, vehicle_type: str | None) -> str:
@@ -23,6 +21,20 @@ def start_job(path: str, name: str, direction: str, ts: datetime, vehicle_type: 
                      error=None, name=name)
     threading.Thread(target=_run, args=(jid, path, name, direction, ts, vehicle_type), daemon=True).start()
     return jid
+
+
+def _frames(cap, fps, step, limit, base_ts, stats):
+    i = 0
+    while i < limit:
+        if not cap.grab():
+            break
+        if i % step == 0:
+            ok, img = cap.retrieve()
+            if ok:
+                sec = i / fps
+                yield i // step, sec, base_ts + timedelta(seconds=sec), img
+        i += 1
+    stats["seconds"] = round(i / fps, 1)
 
 
 def _run(jid, path, name, direction, ts, vehicle_type):
@@ -43,43 +55,24 @@ def _run(jid, path, name, direction, ts, vehicle_type):
         job["stage"] = "Scanning frames for plates"
         log.info("video job %s: %s fps=%.1f frames=%s step=%d", jid, name, fps, total or "?", step)
 
-        scored, i = [], 0       # (seconds, score, jpeg or None)
-        while i < limit:
-            if not cap.grab():
-                break
-            if i % step == 0:
-                ok, img = cap.retrieve()
-                if ok:
-                    sc = fs.frame_score(runtime.locate_plate, img)
-                    jpg = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 93])[1] if sc > 0 else None
-                    scored.append((i / fps, sc, jpg))
-                    job["done"] = len(scored)
-            i += 1
+        stats = {}
+        tracks, timeline = multi.scan(_frames(cap, fps, step, limit, ts, stats),
+                                      progress=lambda n: job.__setitem__("done", n))
         cap.release()
+        meta = dict(timeline=timeline, frames_scanned=len(timeline), duration=stats.get("seconds"))
+        log.info("video job %s: scanned %d frames in %.1fs, plate visible in %d, %d raw track(s)", jid,
+                 len(timeline), time.time() - t0, sum(1 for x in timeline if x["n"]), len(tracks))
 
-        timeline = [{"t": round(t, 2), "score": round(s, 2)} for t, s, _ in scored]
-        idx = fs.top_k([s for _, s, _ in scored], int(cfg["read_frames"]), min_gap=1)
-        meta = dict(timeline=timeline, frames_scanned=len(scored), duration=round(i / fps, 1))
-        if not idx:
-            log.info("video job %s: no plate visible in %d scanned frames", jid, len(scored))
-            job["result"] = dict(plate=None, recorded=False, images=[], message="No number plate was visible in any "
-                                 "frame of this video. Check that the plate is large and sharp enough.", **meta)
-            job["status"] = "done"
-            return
-
-        job["stage"] = f"Reading the {len(idx)} best frames"
-        frames, labels = [], []
-        for k in idx:
-            t, _, jpg = scored[k]
-            frames.append((ts, cv2.imdecode(jpg, cv2.IMREAD_COLOR)))
-            labels.append(f"{int(t // 60)}:{t % 60:04.1f}")
-        res = read_and_record(frames, direction=direction, event_ts=ts, vehicle_type=vehicle_type, source="upload",
-                              suffix="_video", labels=labels, record_unreadable=True, where=f"video {jid}")
-        res.update(meta)
-        res["picked"] = labels
-        job["result"] = res
+        job["stage"] = "Reading each vehicle's best frames"
+        vehicles = multi.read_vehicles(tracks, direction=direction, vehicle_type=vehicle_type, source="upload",
+                                       suffix="_video", record_unreadable=True, debug_images=True,
+                                       where=f"video {jid}", offset_base=ts)
+        message = None if vehicles else ("No number plate was visible long enough to read. Check that the plate "
+                                         "is large and sharp enough in the video.")
+        job["result"] = dict(vehicles=vehicles, message=message, **meta)
         job["status"] = "done"
-        log.info("video job %s finished in %.1fs", jid, time.time() - t0)
+        log.info("video job %s finished in %.1fs: %d vehicle(s) %s", jid, time.time() - t0, len(vehicles),
+                 [v["plate"] for v in vehicles])
     except Exception as e:
         log.exception("video job %s failed", jid)
         job["status"], job["error"] = "error", str(e)

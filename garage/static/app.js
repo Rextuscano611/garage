@@ -140,7 +140,7 @@ function pageUpload(el) {
         for (;;) {
           const j = await api('/api/jobs/' + job_id);
           if (j.status === 'error') throw new Error(j.error);
-          if (j.status === 'done') { show(j.result); break; }
+          if (j.status === 'done') { showVideo(j.result); break; }
           const pct = j.total ? Math.min(99, Math.round(100 * j.done / j.total)) : 0;
           $('#go').textContent = pct + '%';
           $('#out').innerHTML = `<div class="card"><b>${esc(j.stage)}</b> <span class="mut">${j.done}/${j.total} frames</span>
@@ -154,22 +154,27 @@ function pageUpload(el) {
     $('#go').textContent = picked.length && isVideo(picked[0]) ? 'Process video' : 'Process'; $('#go').disabled = !picked.length;
   };
   const notes = {duplicate_ignored: 'Same plate and direction was logged moments ago, so this was not logged again.', previous_visit_marked_stale: 'This vehicle was already inside. The earlier visit is now marked stale.', exit_without_entry: 'No matching entry was found, so this was saved as an exit-only record.'};
-  function timelineSvg(tl, picked) {
+  function timelineSvg(tl) {
     if (!tl || !tl.length) return '';
     const W = 640, H = 70, max = Math.max(1, ...tl.map(x => x.score)), n = tl.length, bw = W / n, T = x => x.toFixed(1);
-    return `<label style="margin-top:14px">Plate visibility across the video (taller bar = clearer plate)</label><svg viewBox="0 0 ${W} ${H + 14}" style="width:100%;height:84px">` +
-      tl.map((x, i) => { const h = x.score / max * H, hit = picked && picked.includes(`${Math.floor(x.t / 60)}:${(x.t % 60).toFixed(1).padStart(4, '0')}`);
-        return `<rect x="${i * bw}" y="${H - h}" width="${Math.max(1, bw - 1)}" height="${Math.max(h, x.score ? 2 : 0)}" fill="${hit ? '#2F6F5E' : '#D8CBAE'}"><title>${T(x.t)} s</title></rect>`; }).join('') +
-      `<text x="0" y="${H + 12}" font-size="10" fill="#7A6F60">0 s</text><text x="${W}" y="${H + 12}" font-size="10" fill="#7A6F60" text-anchor="end">${T(tl[n - 1].t)} s</text></svg><div class="hint">Green bars are the frames that were read.</div>`;
+    return `<label style="margin-top:14px">Plates visible across the video (taller bar = clearer plate)</label><svg viewBox="0 0 ${W} ${H + 14}" style="width:100%;height:84px">` +
+      tl.map((x, i) => { const h = x.score / max * H;
+        return `<rect x="${i * bw}" y="${H - h}" width="${Math.max(1, bw - 1)}" height="${Math.max(h, x.score ? 2 : 0)}" fill="${x.n > 1 ? '#C9A24A' : '#2F6F5E'}"><title>${T(x.t)} s: ${x.n} plate(s)</title></rect>`; }).join('') +
+      `<text x="0" y="${H + 12}" font-size="10" fill="#7A6F60">0 s</text><text x="${W}" y="${H + 12}" font-size="10" fill="#7A6F60" text-anchor="end">${T(tl[n - 1].t)} s</text></svg><div class="hint">Amber = more than one plate in view at the same time.</div>`;
   }
-  function show(j) {
-    if (j.message) { $('#out').innerHTML = `<div class="card"><span class="tag warn">No plate found</span> ${esc(j.message)}${timelineSvg(j.timeline)}</div>`; return; }
+  function showVideo(r) {
+    const head = `<div class="card"><h2>${r.vehicles.length ? r.vehicles.length + ' vehicle' + (r.vehicles.length > 1 ? 's' : '') + ' found' : 'No plate found'}</h2>
+      <p class="mut" style="margin:0">Scanned ${r.frames_scanned} frames of a ${r.duration} s video.${r.message ? ' ' + esc(r.message) : ''}</p>${timelineSvg(r.timeline)}</div>`;
+    $('#out').innerHTML = head + r.vehicles.map((v, i) => card(v, `Vehicle ${i + 1} · seen ${v.seen_label}`)).join('');
+  }
+  function show(j) { $('#out').innerHTML = card(j); }
+  function card(j, title) {
     const note = notes[j.record.note] || '';
-    $('#out').innerHTML = `<div class="card"><div class="res"><div>
+    return `<div class="card">${title ? `<div class="mut" style="margin-bottom:8px"><b>${esc(title)}</b></div>` : ''}<div class="res"><div>
       <h2>${j.plate ? plateChip(j.plate, true) : '<span class="tag bad">Unreadable</span>'} <span class="tag ${j.needs_review ? 'warn' : 'ok'}">${j.needs_review ? 'needs review' : 'confident'}</span></h2>
       <p>${j.direction === 'entry' ? 'Entry' : 'Exit'} · ${fmt(j.timestamp)} · confidence ${j.confidence}</p>${note ? `<p class="tag warn">${note}</p>` : ''}
       ${j.plate_crop ? `<label>Plate crop</label><img src="${j.plate_crop}" style="max-height:90px;width:auto">` : ''}</div><div><img src="${j.snapshot}"></div></div>
-      ${j.timeline ? `<p class="mut" style="margin:10px 0 0">Scanned ${j.frames_scanned} frames of a ${j.duration} s video; read the best ${j.picked.length}.</p>${timelineSvg(j.timeline, j.picked)}` : ''}
+
       <details><summary>Debug: what the reader saw in each photo</summary>${j.images.map(i => `<div style="margin-top:14px"><b>${esc(i.file)}</b> <span class="tag ${i.vehicle === 'ok' ? 'ok' : i.vehicle === 'check' ? 'warn' : 'bad'}">${i.vehicle}</span>
       <div class="res" style="margin-top:8px"><div><img src="${i.debug_image}"></div><pre>${i.all_readings.map(r => `${r.valid ? '✓' : '✗'} ${String(r.plate).padEnd(12)} ${String(r.conf).padEnd(6)} ${esc(r.text)}`).join('\n') || 'nothing read'}</pre></div></div>`).join('')}</details></div>`;
   }

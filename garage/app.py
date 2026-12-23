@@ -62,7 +62,7 @@ async def access_log(request: Request, call_next):
         log.exception("unhandled error: %s %s", request.method, path)
         raise
     if path.startswith("/api/") and not path.endswith(".mjpg") and not (
-            request.method == "GET" and path in QUIET_GETS):
+            request.method == "GET" and (path in QUIET_GETS or path.startswith("/api/jobs/"))):
         log.info("%s %s -> %s (%d ms)", request.method, path, resp.status_code, (time.time() - t) * 1000)
     return resp
 

@@ -93,19 +93,21 @@ Passwords are hidden in the UI, but they are stored in the local database, so ke
 
 ### How video and live detection work
 
-Video is harder than photos: frames are blurred by motion, the vehicle is often far away, and the
-plate is only large and sharp for a moment. So the system does **not** read every frame:
+Video is harder than photos: frames are blurred by motion, vehicles are often far away, the plate
+is only large and sharp for a moment, and **several vehicles can appear in one clip**. So the system
+does not read every frame:
 
-1. **Scan (cheap):** find the plate box in every sampled frame and score it by size, detector
-   confidence and sharpness.
-2. **Read (full):** run the complete plate reader on only the best few frames.
-3. **Vote:** combine those readings into one plate.
+1. **Scan (cheap):** find every plate box in each sampled frame and score each one by size,
+   detector confidence and sharpness.
+2. **Track:** link the plate boxes across frames. Each track is one vehicle.
+3. **Read (full):** for each vehicle, read only its clearest few sightings, in a crop around that plate
+   so a neighbouring vehicle's plate is not picked up by mistake.
+4. **Vote and merge:** vote per vehicle. If a vehicle was split into two tracks but both read the same
+   plate, they are merged. Each distinct vehicle is recorded as its own entry or exit.
 
-For an uploaded video this runs in the background with a progress bar, and the result shows which
-frames were chosen. For a live camera, each camera watches for motion, keeps the frames while
-something moves, and runs the same scan, read and vote when the movement stops, then records one
-entry or exit with a snapshot. Notes:
-
+For an uploaded video this runs in the background with a progress bar, and the result lists every
+vehicle with the time it was seen. For a live camera, each camera watches for motion, keeps the frames
+while something moves, and runs the same steps when the movement stops. Notes:
 - Only vehicles with a readable plate are logged. Motion with no plate found only appears in the log file.
 - Each camera has one fixed direction (Entry or Exit).
 - Aim the camera so plates are large and sharp in the frame. Camera placement affects accuracy more than any setting.
@@ -125,7 +127,8 @@ Edit `config.yaml` and restart.
 | `plate.min_confidence` | Reads below this go to the Review Queue |
 | `plate.duplicate_cooldown_sec` | The same plate and direction is not logged twice within this time |
 | `cameras.*` | Motion sensitivity, timing and how many frames are read for live detection |
-| `video.*` | Frames scanned per second, maximum seconds, and frames read for uploaded videos |
+| `video.*` | Frames scanned per second and maximum seconds for uploaded videos |
+| `tracking.*` | Multi-vehicle tracking: minimum detection confidence, minimum sightings, frames read per vehicle, how far a plate may move between frames |
 
 ## Data, logs and privacy
 
@@ -166,6 +169,9 @@ To measure accuracy on your own photos: put images in `test_images/`, copy
 garage/
   app.py             web API and pages
   camera_worker.py   RTSP capture, motion bursts, background reading
+  multi.py           find, track and read several vehicles in a video or burst
+  plate_tracks.py    links plate sightings across frames into vehicles
+  video_job.py       background processing of uploaded videos
   anpr/              plate detection, OCR and Indian plate rules
   plate_rules.py     validity checks used by the app
   voting.py          combine several readings of one vehicle

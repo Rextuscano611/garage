@@ -168,6 +168,10 @@ class PlateReader:
         boxes = self._detect(img, source="yolo-full")
         return max(boxes, key=lambda b: b.score) if boxes else None
 
+    def locate_all(self, img: np.ndarray) -> list[Box]:
+        """Every plate box the detector sees (several vehicles in one frame)."""
+        return _dedupe(self._detect(img, source="yolo-full"))
+
     def read(self, img: np.ndarray, paddle_top_k: int = 4) -> PlateResult:
         boxes = self._candidates(img)
         prepared = [self._crops(img, b) for b in boxes]

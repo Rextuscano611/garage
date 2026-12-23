@@ -16,14 +16,13 @@ from datetime import datetime
 import cv2
 
 from . import runtime
-from . import frame_select as fs
-from .readout import read_and_record
+from . import multi
 
 log = logging.getLogger("garage.cam")
 os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp")
 
 DEFAULTS = dict(analysis_interval=0.25, motion_ratio=0.015, quiet_seconds=2.5,
-                max_burst_seconds=20.0, max_frames=60, read_frames=6)
+                max_burst_seconds=20.0, max_frames=60)
 
 
 def mask_url(url: str) -> str:
@@ -221,29 +220,28 @@ class CameraWorker:
                 self.stats["last_result"] = "error (see logs)"
 
     def _handle(self, frames):
-        """frames: [(datetime, jpeg bytes)] collected during motion. Pick the best, read those."""
+        """frames: [(datetime, jpeg bytes)] collected during motion. Find every plate, track, read each vehicle."""
         t0 = time.time()
-        imgs = [cv2.imdecode(buf, cv2.IMREAD_COLOR) for _, buf in frames]
-        scores = [fs.frame_score(runtime.locate_plate, im) for im in imgs]
-        idx = fs.top_k(scores, int(self.tune["read_frames"]), min_gap=1)
-        if not idx:
-            msg = f"motion, no plate visible in {len(frames)} frame(s)"
+        first = frames[0][0]
+
+        def decoded():
+            for i, (ts, buf) in enumerate(frames):
+                yield i, (ts - first).total_seconds(), ts, cv2.imdecode(buf, cv2.IMREAD_COLOR)
+
+        tracks, _ = multi.scan(decoded())
+        vehicles = multi.read_vehicles(tracks, direction=self.cam["direction"], vehicle_type=None, source="camera",
+                                       camera_id=str(self.id), suffix=f"_cam{self.id}", record_unreadable=False,
+                                       debug_images=False, where=f"camera {self.id}")
+        if not vehicles:
+            msg = f"motion, no readable plate in {len(frames)} frame(s)"
             log.info("camera %s: %s (%.1fs)", self.id, msg, time.time() - t0)
             self.stats["last_result"] = msg
             return
-        log.info("camera %s: %d of %d frames show a plate, reading the best %d (scores %s)", self.id,
-                 sum(1 for s in scores if s > 0), len(frames), len(idx), [round(scores[i], 1) for i in idx])
-        res = read_and_record([(frames[i][0], imgs[i]) for i in idx], direction=self.cam["direction"],
-                              event_ts=None, vehicle_type=None, source="camera", camera_id=str(self.id),
-                              suffix=f"_cam{self.id}", record_unreadable=False, debug_images=False,
-                              where=f"camera {self.id}")
-        if not res.get("recorded"):
-            self.stats["last_result"] = f"plate seen but unreadable in {len(idx)} frame(s)"
-            return
-        label = f"{self.cam['direction']} {res['plate'] or 'UNREAD'}"
-        self.stats["events"] += 1
+        self.stats["events"] += len(vehicles)
+        label = ", ".join(f"{self.cam['direction']} {v['plate'] or 'UNREAD'}" for v in vehicles)
         self.stats["last_event"] = label
-        self.stats["last_result"] = f"{label} ({res['record']['note']})"
+        self.stats["last_result"] = f"{label} ({vehicles[-1]['record']['note']})"
+        log.info("camera %s: %d vehicle(s) logged: %s (%.1fs)", self.id, len(vehicles), label, time.time() - t0)
 
 
 # ---------------- manager ----------------

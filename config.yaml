@@ -19,9 +19,14 @@ cameras:                         # live RTSP detection tuning (applies to all ca
   quiet_seconds: 2.5             # no motion for this long ends a burst
   max_burst_seconds: 20
   max_frames: 60                 # newest N frames of a burst are kept (as small JPEGs)
-  read_frames: 6                 # best N frames (clearest plate) get the full read
 
 video:                           # uploaded video files on the Upload & Test page
   sample_fps: 5                  # frames scanned per second of video
   max_seconds: 180               # only the first N seconds are scanned
-  read_frames: 8                 # best N frames get the full read
+
+tracking:                        # several vehicles in one video / motion burst (video and live cameras)
+  min_box_conf: 0.3              # ignore plate detections weaker than this
+  min_track_frames: 2            # a plate must be seen in at least this many frames to count as a vehicle
+  frames_per_vehicle: 4          # the clearest N sightings of each vehicle get the full read
+  max_gap_frames: 3              # frames a plate may vanish before a new vehicle is assumed
+  max_jump: 4.0                  # how far a plate may move between frames, in plate widths
